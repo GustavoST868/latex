@@ -1163,6 +1163,127 @@ app.post('/api/ai/chat', route(async (req, res) => {
   res.end();
 }));
 
+// ─── Reading aloud (Google Translate voices) ──────────────────────────────────
+
+const GOOGLE_TRANSLATE = 'https://translate.googleapis.com';
+const TTS_MAX_CHARS = 20000;  // what one "Ouvir" reads
+const TTS_CHUNK = 200;        // Google refuses longer texts
+// The voices offered: Brazilian Portuguese and English
+const TTS_LANGS = new Set(['pt-BR', 'en']);
+
+// Commands read without their arguments (keys, labels, file names, layout)
+const TTS_SKIP = 'cite[a-zA-Z]*|[a-z]*cite|nocite|[a-zA-Z]*ref|label|url|includegraphics|input|include|'
+  + 'bibliography|bibliographystyle|usepackage|documentclass|[vh]space|setlength|addtolength|'
+  + '(?:re|provide)?newcommand|newenvironment|begin|end';
+// Environments that are not prose
+const TTS_DROP_ENVS = 'equation|align|gather|multline|eqnarray|displaymath|math|tabular[x*]?|tikzpicture|verbatim|lstlisting|minted';
+const TTS_ACCENTS = { "'": '́', '`': '̀', '^': '̂', '"': '̈', '~': '̃', c: '̧' };
+
+// The prose of a LaTeX excerpt, as it should be read: no math, keys, labels or markup
+function speakableText(tex) {
+  const arg = '(?:[ \\t]*(?:\\[[^\\]]*\\]|\\{[^{}]*\\}))*';
+  const DOLLAR = ''; // an escaped \$, kept apart from the math delimiters
+  return tex
+    .replace(/(^|[^\\])%.*$/gm, '$1')
+    // Line breaks first, so that \\[2pt] is not read as display math
+    .replace(/\\\\(?:\[[^\]]*\])?/g, '\n\n')
+    .replace(/\\\$/g, DOLLAR)
+    .replace(new RegExp(`\\\\begin\\{(${TTS_DROP_ENVS})(\\*?)\\}[\\s\\S]*?\\\\end\\{\\1\\2\\}`, 'g'), '\n\n')
+    .replace(/\$\$[\s\S]*?\$\$|\\\[[\s\S]*?\\\]/g, '\n\n')
+    // Inline math: what is left once the commands and the markup are gone
+    .replace(/\$([^$]*)\$|\\\(([\s\S]*?)\\\)/g, (m, a, b) => (a ?? b).replace(/\\[a-zA-Z]+|[_^{}]/g, ' '))
+    // Accents written as commands: \'e, \~a, \c{c}
+    .replace(/\\(['`^"~]|c(?=\{))\{?([a-zA-Z])\}?/g, (m, accent, letter) => (letter + TTS_ACCENTS[accent]).normalize('NFC'))
+    // Headings, captions and list items stand on their own
+    .replace(/\\(?:part|chapter|(?:sub)*section|(?:sub)?paragraph|caption)\*?(?:\[[^\]]*\])?\{([^{}]*)\}/g, '\n\n$1\n\n')
+    .replace(/\\item(?:\[([^\]]*)\])?/g, '\n\n$1 ')
+    .replace(/\\href\{[^{}]*\}/g, '')
+    .replace(new RegExp(`\\\\(?:${TTS_SKIP})(?![a-zA-Z@])\\*?${arg}`, 'g'), ' ')
+    .replace(/\\(La)?TeX(?![a-zA-Z])/g, (m, la) => (la ? 'LaTeX' : 'TeX'))
+    .replace(/\\([%&_#])/g, '$1')
+    .replace(/\\-/g, '')
+    .replace(/\\[a-zA-Z@]+\*?(?:\[[^\]]*\])?|\\./g, ' ')
+    .replace(new RegExp(DOLLAR, 'g'), '$')
+    .replace(/[{}]/g, '')
+    .replace(/~/g, ' ')
+    .replace(/``|''/g, '"')
+    .replace(/---?/g, '–')
+    // A single line break is just the source's wrapping; a blank line ends a paragraph
+    .replace(/[ \t]*\n[ \t]*(?!\s*\n)/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\s*\n\s*/g, '\n')
+    // What a citation or reference left behind: "(ver )", "Figura .", "anexo.."
+    .replace(/\(\s*\)/g, '')
+    .replace(/\( +/g, '(')
+    .replace(/ +(?=[,.;:!?)])/g, '')
+    .replace(/(?<!\.)\.\.(?!\.)/g, '.')
+    .trim();
+}
+
+// Splits a piece longer than `max` at commas, then spaces (and cuts a word longer than that)
+function splitLong(piece, max) {
+  if (piece.length <= max) return [piece];
+  for (const sep of [/(?<=[,;:])\s+/, /\s+/]) {
+    const parts = piece.split(sep);
+    if (parts.length > 1) return packChunks(parts.flatMap(p => splitLong(p, max)), max);
+  }
+  const out = [];
+  for (let i = 0; i < piece.length; i += max) out.push(piece.slice(i, i + max));
+  return out;
+}
+
+// Joins consecutive pieces while they fit in `max` characters
+function packChunks(pieces, max) {
+  const out = [];
+  for (const piece of pieces) {
+    const last = out[out.length - 1];
+    if (last != null && last.length + 1 + piece.length <= max) out[out.length - 1] = last + ' ' + piece;
+    else out.push(piece);
+  }
+  return out;
+}
+
+// Pieces of at most TTS_CHUNK characters; paragraphs never share one, sentences may
+function speechChunks(text) {
+  return text.split('\n').flatMap(paragraph => {
+    const sentences = paragraph.split(/(?<=[.!?…])\s+/).filter(Boolean);
+    return packChunks(sentences.flatMap(s => splitLong(s, TTS_CHUNK)), TTS_CHUNK);
+  }).filter(chunk => /[\p{L}\p{N}]/u.test(chunk));
+}
+
+async function google(pathname, params, timeout = 8000) {
+  let res;
+  try {
+    res = await fetch(`${GOOGLE_TRANSLATE}${pathname}?${new URLSearchParams(params)}`, { signal: AbortSignal.timeout(timeout) });
+  } catch (e) {
+    throw new HttpError(503, 'Não foi possível falar com o Google. Verifique a conexão com a internet.');
+  }
+  if (!res.ok) throw new HttpError(502, `O Google respondeu com o erro ${res.status}`);
+  return res;
+}
+
+// The pieces of the text to ask Google to read, in order
+app.post('/api/tts', route(async (req, res) => {
+  const { text, lang } = req.body;
+  if (typeof text !== 'string') throw new HttpError(400, 'Texto inválido');
+  if (!TTS_LANGS.has(lang)) throw new HttpError(400, 'Idioma inválido');
+  if (text.length > TTS_MAX_CHARS) throw new HttpError(413, 'O trecho é grande demais para ouvir de uma vez. Selecione uma parte menor.');
+  const speakable = speakableText(text);
+  if (!/[\p{L}\p{N}]/u.test(speakable)) throw new HttpError(400, 'O trecho não tem texto para ler (só comandos ou matemática).');
+  res.json({ lang, chunks: speechChunks(speakable) });
+}));
+
+// One piece read aloud (MP3), straight from Google
+app.get('/api/tts/audio', route(async (req, res) => {
+  const { tl, q } = req.query;
+  if (!TTS_LANGS.has(tl)) throw new HttpError(400, 'Idioma inválido');
+  if (typeof q !== 'string' || !q.trim() || q.length > TTS_CHUNK) throw new HttpError(400, 'Texto inválido');
+  const upstream = await google('/translate_tts', { ie: 'UTF-8', client: 'gtx', tl, q }, 15000);
+  res.setHeader('Content-Type', upstream.headers.get('content-type') || 'audio/mpeg');
+  res.setHeader('Cache-Control', 'private, max-age=86400');
+  res.end(Buffer.from(await upstream.arrayBuffer()));
+}));
+
 app.use('/api', (req, res) => res.status(404).json({ error: 'Rota não encontrada' }));
 
 // ─── Frontend ─────────────────────────────────────────────────────────────────

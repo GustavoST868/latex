@@ -2,6 +2,7 @@ import { StateField, StateEffect, Prec } from '@codemirror/state';
 import { EditorView, Decoration, WidgetType, showTooltip, keymap } from '@codemirror/view';
 import { el, icon } from '../util.js';
 import { streamChat } from '../ai.js';
+import { speak, stopSpeaking } from '../speech.js';
 
 // Inline AI editing (Ctrl+J): a prompt box opens under the selection and the model's
 // proposal streams in. A review (or an edit that only touches a few words) then shows up
@@ -35,6 +36,11 @@ const QUICK_ACTIONS = [
   { mode: 'review-pt', label: 'Revisar português', icon: 'spellcheck', busy: 'Revisando…' },
   { mode: 'translate-en', label: 'Traduzir para inglês', icon: 'translate', busy: 'Traduzindo…' },
   { mode: 'translate-pt', label: 'Traduzir para português', icon: 'translate', busy: 'Traduzindo…' },
+];
+// Reading the selection aloud with Google's voices, one button per language
+const LISTEN_ACTIONS = [
+  { lang: 'pt-BR', label: 'Ouvir em português', reading: 'Lendo em português…' },
+  { lang: 'en', label: 'Ouvir em inglês', reading: 'Lendo em inglês…' },
 ];
 const CURSOR_ACTIONS = [
   'Escreva um parágrafo de introdução sobre o tema do documento',
@@ -282,16 +288,21 @@ class PromptWidget extends WidgetType {
 function createSession(view, id, hasSelection) {
   const s = {
     id, view, hasSelection, controller: null, text: '', original: '', running: false, quick: null,
-    editing: false, reviewing: false, left: 0, highlight: false,
+    editing: false, reviewing: false, left: 0, highlight: false, speaking: null,
   };
   const input = el('input', { type: 'text', className: 'cm-ai-input', placeholder: hasSelection ? 'O que fazer com o trecho selecionado?' : 'O que escrever aqui?' });
   const sendBtn = el('button', { className: 'cm-ai-btn primary', title: 'Gerar (Enter)' }, icon('arrow_upward'));
   const closeBtn = el('button', { className: 'cm-ai-btn', title: 'Fechar (Esc)' }, icon('close'));
+  const listenBtns = hasSelection ? LISTEN_ACTIONS.map(action => el('button', {
+    className: 'cm-ai-quick-btn',
+    title: `${action.label} o trecho selecionado (voz do Google)`,
+    onclick: () => listen(s, action),
+  }, icon('volume_up'), action.label)) : [];
   const quickRow = hasSelection ? el('div', { className: 'cm-ai-quick' },
     QUICK_ACTIONS.map(action => el('button', {
       className: 'cm-ai-quick-btn',
       onclick: () => { s.quick = action; input.value = action.label; generate(s); },
-    }, icon(action.icon), action.label))) : null;
+    }, icon(action.icon), action.label)), listenBtns) : null;
   const chips = el('div', { className: 'cm-ai-chips' },
     (hasSelection ? SELECTION_ACTIONS : CURSOR_ACTIONS).map(label => el('button', {
       className: 'cm-ai-chip',
@@ -313,7 +324,7 @@ function createSession(view, id, hasSelection) {
   s.dom = el('div', { className: 'cm-ai-inline' },
     el('div', { className: 'cm-ai-row' }, icon('auto_awesome', 'cm-ai-spark'), input, sendBtn, closeBtn),
     quickRow, chips, resultEl, editEl, changesEl, status, actions);
-  Object.assign(s, { input, sendBtn, quickRow, chips, resultEl, editEl, changesEl, status, actions, acceptBtn, acceptLabel, nextBtn, editBtn, hint });
+  Object.assign(s, { input, sendBtn, listenBtns, quickRow, chips, resultEl, editEl, changesEl, status, actions, acceptBtn, acceptLabel, nextBtn, editBtn, hint });
   setMode(s, 'result');
 
   // A typed instruction is a free-form edit, not the quick action that filled the box
@@ -737,12 +748,47 @@ function showResult(s) {
 }
 
 // ════════════════════════════════════
+//  LISTENING
+// ════════════════════════════════════
+
+// The button of the language being read turns into "Parar"
+function showListening(s, lang) {
+  s.speaking = lang;
+  LISTEN_ACTIONS.forEach((action, i) => {
+    const on = action.lang === lang;
+    s.listenBtns[i].classList.toggle('active', on);
+    s.listenBtns[i].replaceChildren(icon(on ? 'stop' : 'volume_up'), on ? 'Parar' : action.label);
+  });
+}
+
+// "Ouvir em ...": reads the selection aloud with that language's voice; a second click stops it
+async function listen(s, action) {
+  const again = s.speaking === action.lang;
+  if (s.speaking) stopSpeaking();
+  if (again) return;
+  const range = fieldOf(s.view);
+  if (s.running || !range || range.to <= range.from) return;
+  showListening(s, action.lang);
+  s.status.textContent = action.reading;
+  try {
+    await speak(s.view.state.sliceDoc(range.from, range.to), action.lang);
+    if (s.status.textContent === action.reading) s.status.textContent = '';
+  } catch (err) {
+    if (s.speaking === action.lang) s.status.textContent = 'Não foi possível ouvir o trecho: ' + err.message;
+  } finally {
+    // Another language may have started meanwhile: its button stays as it is
+    if (s.speaking === action.lang) showListening(s, null);
+  }
+}
+
+// ════════════════════════════════════
 //  GENERATING
 // ════════════════════════════════════
 async function generate(s) {
   const instruction = s.input.value.trim();
   const range = fieldOf(s.view);
   if (!instruction || s.running || !range || session !== s) return;
+  if (s.speaking) stopSpeaking();
   endReview(s);
   setMode(s, 'result');
   const original = s.view.state.sliceDoc(range.from, range.to);
@@ -837,6 +883,7 @@ function accept(s) {
 
 function endSession() {
   session?.controller?.abort();
+  if (session?.speaking) stopSpeaking();
   session = null;
 }
 

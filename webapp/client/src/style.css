@@ -1583,6 +1583,8 @@ tr:hover .project-link { color: var(--accent); text-decoration: underline; }
 .cm-ai-quick-btn:hover { background: var(--accent); color: var(--accent-text); }
 .cm-ai-quick-btn .ms { font-size: 15px; color: var(--accent); }
 .cm-ai-quick-btn:hover .ms { color: inherit; }
+.cm-ai-quick-btn.active { background: var(--accent); color: var(--accent-text); }
+.cm-ai-quick-btn.active .ms { color: inherit; }
 .cm-ai-changes { list-style: none; margin: 8px 0 0; padding: 0; max-height: 220px; overflow: auto; display: flex; flex-direction: column; gap: 4px; }
 .cm-ai-changes li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-subtle); font-size: 12.5px; }
 .cm-ai-changes .ms { font-size: 14px; color: var(--text-subtle); align-self: center; }

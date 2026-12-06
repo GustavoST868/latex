@@ -88,13 +88,14 @@ case "$PM" in
     ;;
   dnf)
     PKGS_BASE=(git curl xdg-utils xdg-user-dirs libnotify)
-    PKGS_TEX=(texlive-latexmk biber texlive-lm texlive-synctex texlive-texcount
+    # no Fedora o latexmk é um pacote próprio (não existe texlive-latexmk)
+    PKGS_TEX=(latexmk biber texlive-lm texlive-synctex texlive-texcount
       texlive-collection-latexrecommended texlive-collection-latexextra
       texlive-collection-fontsrecommended texlive-collection-langportuguese
       texlive-collection-langenglish texlive-collection-publishers
       texlive-collection-bibtexextra texlive-collection-mathscience
       texlive-collection-pictures texlive-collection-xetex texlive-collection-luatex)
-    PKGS_TEX_FULL=(texlive-scheme-full biber)
+    PKGS_TEX_FULL=(texlive-scheme-full latexmk biber)
     ;;
   pacman)
     PKGS_BASE=(git curl xdg-utils xdg-user-dirs libnotify)
@@ -106,13 +107,14 @@ case "$PM" in
     ;;
   zypper)
     PKGS_BASE=(git curl xdg-utils xdg-user-dirs libnotify-tools)
-    PKGS_TEX=(texlive-latexmk biber texlive-lm texlive-synctex texlive-texcount
+    # no openSUSE o biber se chama texlive-biber (não existe o pacote biber)
+    PKGS_TEX=(texlive-latexmk texlive-biber texlive-lm texlive-synctex texlive-texcount
       texlive-collection-latexrecommended texlive-collection-latexextra
       texlive-collection-fontsrecommended texlive-collection-langportuguese
       texlive-collection-langenglish texlive-collection-publishers
       texlive-collection-bibtexextra texlive-collection-mathscience
       texlive-collection-pictures texlive-collection-xetex texlive-collection-luatex)
-    PKGS_TEX_FULL=(texlive-scheme-full biber)
+    PKGS_TEX_FULL=(texlive-scheme-full texlive-biber)
     ;;
 esac
 
